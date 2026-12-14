@@ -25,6 +25,7 @@ import android.util.TypedValue.COMPLEX_UNIT_DIP
 import android.util.TypedValue.applyDimension
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.View.MeasureSpec
 import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.TableLayout
@@ -53,6 +54,7 @@ import com.etologic.mahjongscoring2.business.model.enums.TableWinds.NORTH
 import com.etologic.mahjongscoring2.business.model.enums.TableWinds.SOUTH
 import com.etologic.mahjongscoring2.business.model.enums.TableWinds.WEST
 import com.etologic.mahjongscoring2.databinding.CustomTableSeatByRankingBinding
+import com.etologic.mahjongscoring2.databinding.CustomTableSeatBySeatBinding
 import com.etologic.mahjongscoring2.databinding.CustomTableSeatsBinding
 import java.util.Locale.getDefault
 
@@ -78,6 +80,7 @@ class GameTableSeats(context: Context, attributeSet: AttributeSet) :
     private var selectedPlayer: TableWinds = NONE
     private var areSeatsDisabled: Boolean = false
     private var margin = 0
+    private var seatsArrangement: SeatsArrangement = DOWN
 
     private var _binding: CustomTableSeatsBinding? = null
     private val binding get() = _binding!!
@@ -379,12 +382,13 @@ class GameTableSeats(context: Context, attributeSet: AttributeSet) :
     }
 
     fun updateSeatsOrientation(seatsArrangement: SeatsArrangement) {
+        this.seatsArrangement = seatsArrangement
+        // East and West paddings depend on the height left, so onMeasure sets them
+        requestLayout()
         with(binding.iTableSeatsBySeat) {
             when (seatsArrangement) {
                 OUT -> {
                     binding.iTableSeatsByRanking.llTableSeatsByRanking.visibility = GONE
-                    iGameTableSeatEast.rlTableSeatBySeatContainer.setPadding(0, margin, 0, 0)
-                    iGameTableSeatWest.rlTableSeatBySeatContainer.setPadding(0, margin, 0, 0)
                     iGameTableSeatSouth.rlTableSeatBySeatContainer.setPadding(0, 0, 0, margin)
                     iGameTableSeatNorth.rlTableSeatBySeatContainer.setPadding(0, 0, 0, margin)
                     iGameTableSeatSouth.rlTableSeatBySeatContainer.rotation = -90f
@@ -395,8 +399,6 @@ class GameTableSeats(context: Context, attributeSet: AttributeSet) :
 
                 DOWN -> {
                     binding.iTableSeatsByRanking.llTableSeatsByRanking.visibility = GONE
-                    iGameTableSeatEast.rlTableSeatBySeatContainer.setPadding(0, margin * 3, 0, 0)
-                    iGameTableSeatWest.rlTableSeatBySeatContainer.setPadding(0, 0, 0, margin * 3)
                     iGameTableSeatSouth.rlTableSeatBySeatContainer.setPadding(0, 0, 0, 0)
                     iGameTableSeatNorth.rlTableSeatBySeatContainer.setPadding(0, 0, 0, 0)
                     iGameTableSeatSouth.rlTableSeatBySeatContainer.rotation = 0f
@@ -411,6 +413,70 @@ class GameTableSeats(context: Context, attributeSet: AttributeSet) :
                 }
             }
         }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            fitSeatsBySeat(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    /**
+     * Android 16 ignores the portrait lock on screens with a smallest width of 600dp or more, and a 7" tablet in
+     * landscape is only 600dp high. East and West sit above and below the diffs button with a big margin. When they do
+     * not fit, the margin gets smaller. When the shown diffs still do not fit, they go beside the West and East seats
+     * (not in OUT, where those seats face other sides).
+     */
+    private fun fitSeatsBySeat(width: Int, height: Int) {
+        with(binding.iTableSeatsBySeat) {
+            if (rlTableSeatsBySeat.visibility != VISIBLE) return
+            val isOut = seatsArrangement == OUT
+            val heightPerSide = (height - btTableSeatsShowDiffs.layoutParams.height) / 2
+            fun fits(): Boolean = listOf(iGameTableSeatEast, iGameTableSeatWest).all { seat ->
+                seat.root.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                )
+                seat.root.measuredHeight <= heightPerSide
+            }
+            fun apply(gap: Int, areDiffsBeside: Boolean) {
+                setSeatGap(iGameTableSeatEast, gap, isTopGap = true, areDiffsBeside, isDiffsAtBottom = true)
+                setSeatGap(iGameTableSeatWest, gap, isTopGap = isOut, areDiffsBeside, isDiffsAtBottom = false)
+            }
+            apply(if (isOut) margin else margin * 3, areDiffsBeside = false)
+            if (fits()) return
+            apply(margin / 2, areDiffsBeside = false)
+            val areDiffsShown = iGameTableSeatEast.iGameTableSeatBySeatDiffs.root.visibility == VISIBLE
+            if (fits() || isOut || !areDiffsShown) return
+            apply(margin / 2, areDiffsBeside = true)
+        }
+    }
+
+    private fun setSeatGap(seat: CustomTableSeatBySeatBinding, gap: Int, isTopGap: Boolean, areDiffsBeside: Boolean, isDiffsAtBottom: Boolean) {
+        val diffs = seat.iGameTableSeatBySeatDiffs.root
+        val params = diffs.layoutParams as LayoutParams
+        var start = 0
+        if (areDiffsBeside) {
+            diffs.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            // The same space before the name keeps the name centered on the diffs button
+            start = diffs.measuredWidth + margin / 2
+            params.removeRule(BELOW)
+            params.removeRule(CENTER_HORIZONTAL)
+            params.addRule(END_OF, R.id.tvTableSeatBySeatName)
+            // Align to a sibling: ALIGN_PARENT_BOTTOM would stretch the wrap_content seat to the whole table
+            if (isDiffsAtBottom) params.addRule(ALIGN_BOTTOM, R.id.tvTableSeatBySeatName)
+            else params.addRule(ALIGN_TOP, R.id.ivTableSeatBySeatWindIcon)
+            params.marginStart = margin / 2
+        } else {
+            params.removeRule(END_OF)
+            params.removeRule(ALIGN_TOP)
+            params.removeRule(ALIGN_BOTTOM)
+            params.addRule(BELOW, R.id.tvTableSeatBySeatName)
+            params.addRule(CENTER_HORIZONTAL)
+            params.marginStart = 0
+        }
+        seat.root.setPaddingRelative(start, if (isTopGap) gap else 0, 0, if (isTopGap) 0 else gap)
     }
 
     fun toggleDiffsButton(areDiffsEnabled: Boolean) {
